@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>trofeo-lcd — PC status & AI usage dashboard for the Thermalright Trofeo Vision 9.16 LCD</title>
+<meta name="description" content="Open-source Python dashboard that turns the Thermalright Trofeo Vision 9.16 inch USB LCD into a live PC monitor with Claude Code and OpenAI Codex usage limits.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="trofeo-lcd">
+<meta property="og:description" content="PC status + Claude / Codex usage dashboard for the Thermalright Trofeo Vision 9.16 LCD.">
+<meta property="og:image" content="https://geniuskey.github.io/trofeo-lcd/assets/preview-cards.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect x='1' y='9' width='30' height='14' rx='3' fill='%2310131a' stroke='%23e0775a' stroke-width='2'/><rect x='5' y='13' width='10' height='6' rx='1' fill='%237c83ff'/></svg>">
+<link rel="canonical" href="https://geniuskey.github.io/trofeo-lcd/">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareSourceCode",
+  "name": "trofeo-lcd",
+  "description": "PC status and Claude / Codex usage dashboard for the Thermalright Trofeo Vision 9.16 USB LCD.",
+  "codeRepository": "https://github.com/geniuskey/trofeo-lcd",
+  "programmingLanguage": "Python",
+  "runtimePlatform": "Windows 11"
+}
+</script>
+<style>
+  :root {
+    --bg: #07080b;
+    --panel: #10131a;
+    --line: #1f2430;
+    --text: #e7e9ee;
+    --muted: #8b93a3;
+    --claude: #e0775a;
+    --codex: #7c83ff;
+    --accent: #6fb7ff;
+    --warn: #ffb547;
+    --mono: ui-monospace, "Cascadia Code", "SF Mono", Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 16px/1.65 "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  img { max-width: 100%; height: auto; display: block; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+
+  nav {
+    position: sticky; top: 0; z-index: 10;
+    background: rgba(7, 8, 11, .85);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--line);
+  }
+  nav .wrap { display: flex; align-items: center; gap: 24px; height: 56px; }
+  nav .brand { font-weight: 700; color: var(--text); letter-spacing: .02em; }
+  nav .links { display: flex; gap: 20px; margin-left: auto; font-size: 14px; }
+  nav .links a { color: var(--muted); }
+  nav .links a:hover { color: var(--text); text-decoration: none; }
+
+  header.hero { padding: 72px 0 40px; text-align: center; }
+  .eyebrow {
+    display: inline-block; font-size: 13px; letter-spacing: .12em; text-transform: uppercase;
+    color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 4px 14px;
+  }
+  h1 { font-size: clamp(32px, 5vw, 54px); line-height: 1.1; margin: 20px 0 16px; letter-spacing: -.02em; }
+  h1 .c { color: var(--claude); }
+  h1 .x { color: var(--codex); }
+  .lead { color: var(--muted); font-size: 18px; max-width: 720px; margin: 0 auto 32px; }
+  .cta { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+  .btn {
+    display: inline-block; padding: 10px 20px; border-radius: 8px; font-weight: 600; font-size: 15px;
+    border: 1px solid var(--line); color: var(--text);
+  }
+  .btn.primary { background: var(--text); color: var(--bg); border-color: var(--text); }
+  .btn:hover { text-decoration: none; opacity: .88; }
+
+  .screen {
+    margin: 48px auto 0; padding: 14px; border-radius: 18px;
+    background: linear-gradient(#1a1d24, #0c0e12); border: 1px solid #2a2f3b;
+    box-shadow: 0 30px 80px rgba(0, 0, 0, .6);
+  }
+  .screen img { border-radius: 6px; width: 100%; }
+  .caption { color: var(--muted); font-size: 13px; text-align: center; margin-top: 12px; }
+
+  section { padding: 72px 0; border-top: 1px solid var(--line); }
+  h2 { font-size: 30px; margin: 0 0 8px; letter-spacing: -.01em; }
+  h3 { font-size: 18px; margin: 0 0 6px; }
+  .sub { color: var(--muted); margin: 0 0 36px; max-width: 720px; }
+
+  .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 22px; }
+  .card p { margin: 0; color: var(--muted); font-size: 15px; }
+  .tag { font-size: 12px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; margin-bottom: 10px; display: block; }
+
+  .layouts { display: grid; gap: 28px; }
+  .layout figure { margin: 0; }
+  .layout img { border-radius: 8px; border: 1px solid var(--line); }
+  .layout figcaption { display: flex; gap: 12px; align-items: baseline; margin-top: 10px; flex-wrap: wrap; }
+  .layout code.name { font-size: 15px; }
+  .layout span { color: var(--muted); font-size: 15px; }
+
+  code, pre { font-family: var(--mono); font-size: 14px; }
+  :not(pre) > code { background: #161a22; border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px; }
+  pre {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+    padding: 16px 18px; overflow-x: auto; margin: 12px 0 24px; line-height: 1.55;
+  }
+  pre .cm { color: #5f6878; }
+
+  ol.steps { counter-reset: s; list-style: none; padding: 0; margin: 0; }
+  ol.steps > li { counter-increment: s; position: relative; padding-left: 48px; margin-bottom: 28px; }
+  ol.steps > li::before {
+    content: counter(s); position: absolute; left: 0; top: 0;
+    width: 32px; height: 32px; border-radius: 50%; background: var(--panel); border: 1px solid var(--line);
+    display: grid; place-items: center; font-weight: 700; font-size: 14px;
+  }
+
+  table { width: 100%; border-collapse: collapse; font-size: 15px; }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; font-size: 13px; text-transform: uppercase; letter-spacing: .06em; }
+
+  .legend { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+  .bar { position: relative; height: 10px; border-radius: 5px; background: #232937; margin: 14px 0 6px; }
+  .bar i { position: absolute; inset: 0 auto 0 0; border-radius: 5px; }
+  .bar b { position: absolute; top: -5px; width: 3px; height: 20px; background: #fff; border-radius: 2px; }
+
+  details { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 18px; margin-bottom: 10px; }
+  summary { cursor: pointer; font-weight: 600; }
+  details p { color: var(--muted); margin: 10px 0 0; }
+
+  footer { border-top: 1px solid var(--line); padding: 36px 0 56px; color: var(--muted); font-size: 14px; }
+  footer .wrap { display: flex; flex-wrap: wrap; gap: 12px 24px; justify-content: space-between; }
+
+  @media (max-width: 640px) {
+    nav .links { display: none; }
+    header.hero { padding-top: 48px; }
+    section { padding: 56px 0; }
+  }
+</style>
+</head>
+<body>
+
+<nav>
+  <div class="wrap">
+    <a class="brand" href="#">trofeo-lcd</a>
+    <div class="links">
+      <a href="#features">Features</a>
+      <a href="#layouts">Layouts</a>
+      <a href="#install">Install</a>
+      <a href="#config">Configure</a>
+      <a href="#reading">Reading the screen</a>
+      <a href="#faq">FAQ</a>
+      <a href="https://github.com/geniuskey/trofeo-lcd">GitHub</a>
+    </div>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="wrap">
+    <span class="eyebrow">Thermalright Trofeo Vision 9.16&Prime; &middot; 1920 &times; 462 USB LCD</span>
+    <h1>Your PC vitals and your<br><span class="c">Claude</span> &amp; <span class="x">Codex</span> limits, at a glance.</h1>
+    <p class="lead">
+      trofeo-lcd is a small Python app that drives the Trofeo Vision 9.16&Prime; panel directly over USB
+      and turns it into a live dashboard: CPU, GPU, memory, network and disk on one side,
+      and how fast you are burning through your AI coding assistant quota on the other.
+    </p>
+    <div class="cta">
+      <a class="btn primary" href="#install">Get started</a>
+      <a class="btn" href="https://github.com/geniuskey/trofeo-lcd">View on GitHub</a>
+    </div>
+    <div class="screen">
+      <img src="assets/preview-cards.png" alt="The default 'cards' dashboard showing clock, CPU, GPU, memory, network, disk, Claude and Codex usage" width="1920" height="462">
+    </div>
+    <p class="caption">Actual frame rendered by the app (default <code>cards</code> layout).</p>
+  </div>
+</header>
+
+<section id="features">
+  <div class="wrap">
+    <h2>What it does</h2>
+    <p class="sub">No vendor software, no cloud service. A single Python process reads local data, draws a frame with Pillow and streams it to the panel as JPEG.</p>
+    <div class="grid">
+      <div class="card">
+        <span class="tag" style="color:var(--accent)">System</span>
+        <h3>Live hardware stats</h3>
+        <p>Per-core CPU load, NVIDIA GPU load, temperature and power, RAM, VRAM, drive usage, network and disk throughput with 5-minute history.</p>
+      </div>
+      <div class="card">
+        <span class="tag" style="color:var(--claude)">Claude</span>
+        <h3>Claude Code limits</h3>
+        <p>5-hour and weekly usage, per-model weekly limits, reset countdowns and today's hourly token chart, read from your existing Claude Code login.</p>
+      </div>
+      <div class="card">
+        <span class="tag" style="color:var(--codex)">Codex</span>
+        <h3>OpenAI Codex limits</h3>
+        <p>5-hour and weekly rate limits plus token totals, parsed from the Codex CLI session logs already on your disk.</p>
+      </div>
+      <div class="card">
+        <span class="tag" style="color:var(--warn)">Pace</span>
+        <h3>Burn-rate markers</h3>
+        <p>Each usage bar shows how much of the reset window has elapsed, and warns you when the current pace will hit the limit before it resets.</p>
+      </div>
+      <div class="card">
+        <span class="tag" style="color:var(--muted)">Layouts</span>
+        <h3>Four dashboards</h3>
+        <p>Pick one or rotate between several. Each layout is a single Python file, so adding your own is straightforward.</p>
+      </div>
+      <div class="card">
+        <span class="tag" style="color:var(--muted)">Hot reload</span>
+        <h3>Change settings live</h3>
+        <p>Edit <code>settings.json</code> while the app is running and the panel switches immediately. No restart needed.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="layouts">
+  <div class="wrap">
+    <h2>Layouts</h2>
+    <p class="sub">All screenshots below are real frames produced with <code>--preview</code>.</p>
+    <div class="layouts">
+      <div class="layout">
+        <figure>
+          <img src="assets/preview-cards.png" alt="cards layout" loading="lazy" width="1920" height="462">
+          <figcaption><code class="name">cards</code><span>Default. Clock, CPU, GPU, memory (RAM, VRAM, drives), network &amp; disk, Claude and Codex as seven cards.</span></figcaption>
+        </figure>
+      </div>
+      <div class="layout">
+        <figure>
+          <img src="assets/preview-ai.png" alt="ai layout" loading="lazy" width="1920" height="462">
+          <figcaption><code class="name">ai</code><span>Focused on Claude and Codex usage, with hourly token charts.</span></figcaption>
+        </figure>
+      </div>
+      <div class="layout">
+        <figure>
+          <img src="assets/preview-system.png" alt="system layout" loading="lazy" width="1920" height="462">
+          <figcaption><code class="name">system</code><span>Hardware only, with 5-minute history graphs.</span></figcaption>
+        </figure>
+      </div>
+      <div class="layout">
+        <figure>
+          <img src="assets/preview-classic.png" alt="classic layout" loading="lazy" width="1920" height="462">
+          <figcaption><code class="name">classic</code><span>The original design. Clock, a 3&times;2 grid of metric tiles, plus Claude and Codex cards.</span></figcaption>
+        </figure>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="install">
+  <div class="wrap">
+    <h2>Install &amp; run</h2>
+    <p class="sub">Tested on Windows 11 with Python 3.13. The layouts use fonts that ship with Windows 11 (Bahnschrift, Segoe UI Variable, Segoe Fluent Icons).</p>
+
+    <h3>Requirements</h3>
+    <table>
+      <tr><th>Item</th><th>Notes</th></tr>
+      <tr><td>Display</td><td>Thermalright Trofeo Vision 9.16&Prime; LCD, USB ID <code>0416:5408</code> (<code>0416:5409</code> is also recognized)</td></tr>
+      <tr><td>OS</td><td>Windows 11</td></tr>
+      <tr><td>Python</td><td>3.13+, managed with <a href="https://docs.astral.sh/uv/">uv</a></td></tr>
+      <tr><td>GPU stats</td><td>Optional. NVIDIA GPU with a recent driver (read through NVML)</td></tr>
+      <tr><td>AI usage</td><td>Optional. Claude Code and/or Codex CLI installed and signed in on the same PC</td></tr>
+    </table>
+
+    <ol class="steps" style="margin-top:40px">
+      <li>
+        <h3>Clone and install dependencies</h3>
+<pre>git clone https://github.com/geniuskey/trofeo-lcd.git
+cd trofeo-lcd
+uv sync</pre>
+      </li>
+      <li>
+        <h3>Check the output without the panel</h3>
+        <p>Render one frame per layout to PNG files. Useful for testing on any machine.</p>
+<pre>uv run dashboard.py --layout all --preview shot.png
+<span class="cm"># writes shot-cards.png, shot-classic.png, shot-ai.png, shot-system.png</span></pre>
+      </li>
+      <li>
+        <h3>Drive the LCD</h3>
+<pre>uv run dashboard.py               <span class="cm"># rotated 180&deg; by default</span>
+uv run dashboard.py --no-rotate   <span class="cm"># if your panel is mounted the other way up</span></pre>
+      </li>
+      <li>
+        <h3>Start automatically at login</h3>
+        <p>
+          <code>start.vbs</code> launches the dashboard with <code>pythonw.exe</code>, so no console window appears.
+          Create a shortcut to it (or a small <code>.vbs</code> that calls it) in your Startup folder
+          (<kbd>Win</kbd>+<kbd>R</kbd> &rarr; <code>shell:startup</code>).
+        </p>
+      </li>
+    </ol>
+  </div>
+</section>
+
+<section id="config">
+  <div class="wrap">
+    <h2>Configuration</h2>
+    <p class="sub">Put a <code>settings.json</code> next to <code>dashboard.py</code>. It is re-read whenever it changes, so edits apply while the dashboard is running.</p>
+<pre>{"layout": "cards,ai", "cycle": 20}</pre>
+    <p><code>layout</code> takes one name, a comma-separated list or <code>"all"</code>. <code>cycle</code> is the number of seconds each layout stays on screen when several are selected.</p>
+    <p>Command-line options override <code>settings.json</code>:</p>
+    <table>
+      <tr><th>Option</th><th>Description</th></tr>
+      <tr><td><code>--layout NAMES</code></td><td>Comma-separated layouts (<code>cards</code>, <code>classic</code>, <code>ai</code>, <code>system</code>) or <code>all</code></td></tr>
+      <tr><td><code>--cycle SECONDS</code></td><td>Seconds per layout when several are selected</td></tr>
+      <tr><td><code>--preview FILE.png</code></td><td>Render one frame per selected layout to PNG and exit</td></tr>
+      <tr><td><code>--no-rotate</code></td><td>Do not rotate the picture 180&deg;</td></tr>
+    </table>
+  </div>
+</section>
+
+<section id="reading">
+  <div class="wrap">
+    <h2>Reading the screen</h2>
+    <p class="sub">The usage bars are designed to answer one question: <em>am I going to run out before the limit resets?</em></p>
+    <div class="legend">
+      <div class="card">
+        <h3>On pace</h3>
+        <div class="bar"><i style="width:28%;background:var(--claude)"></i><b style="left:34%"></b></div>
+        <p>The white tick marks how much of the reset window has elapsed. The bar is behind the tick, so you are using quota slower than it refills.</p>
+      </div>
+      <div class="card">
+        <h3>Burning fast</h3>
+        <div class="bar"><i style="width:62%;background:var(--warn)"></i><b style="left:40%"></b></div>
+        <p>The bar is ahead of the tick. If the current pace would reach 100% before the reset, the card shows <code>limit in ~1h 20m</code>.</p>
+      </div>
+      <div class="card">
+        <h3>Color means danger, not load</h3>
+        <p style="margin-top:14px">Red and orange are reserved for real risks: RAM, VRAM or drive capacity, GPU temperature and AI limits. High CPU or GPU load alone never changes color.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="data">
+  <div class="wrap">
+    <h2>Where the data comes from</h2>
+    <p class="sub">Everything is read locally. The only network call is Claude's own usage endpoint, using the token Claude Code already stores on your machine.</p>
+    <table>
+      <tr><th>Source</th><th>How</th></tr>
+      <tr><td>PC</td><td><a href="https://github.com/giampaolo/psutil">psutil</a> for CPU, memory, drives, network and disk; NVML (<code>nvidia-ml-py</code>) for NVIDIA GPUs</td></tr>
+      <tr><td>Claude limits</td><td>OAuth token from <code>~/.claude/.credentials.json</code> &rarr; <code>api.anthropic.com/api/oauth/usage</code> (5-hour, weekly, per-model utilization, server severity)</td></tr>
+      <tr><td>Claude tokens</td><td>Today's hourly token totals aggregated from <code>~/.claude/projects/**/*.jsonl</code></td></tr>
+      <tr><td>Codex</td><td><code>token_count</code> events in <code>~/.codex/sessions/**/rollout-*.jsonl</code> (rate limits, plan and tokens)</td></tr>
+    </table>
+  </div>
+</section>
+
+<section id="how">
+  <div class="wrap">
+    <h2>How it talks to the panel</h2>
+    <p class="sub">
+      The panel appears as a USB bulk device. Each frame is a 1920&times;462 JPEG (max ~450 KB) split into
+      512-byte chunks (16-byte header + 496 bytes of data) and written to the bulk OUT endpoint via
+      <a href="https://github.com/pyusb/pyusb">PyUSB</a> and a bundled libusb.
+      The protocol was ported from <a href="https://github.com/haven80/trofeo-lcd-rs">haven80/trofeo-lcd-rs</a>.
+    </p>
+<pre>layouts/          <span class="cm"># one file per dashboard</span>
+  base.py         <span class="cm"># shared drawing helpers</span>
+  cards.py  ai.py  system.py  classic.py
+dashboard.py      <span class="cm"># data collection, layout selection, main loop</span>
+lcd.py            <span class="cm"># USB driver for the Trofeo Vision 9.16</span>
+start.vbs         <span class="cm"># windowless launcher</span></pre>
+    <p class="sub" style="margin-bottom:0">To add a layout, create a file in <code>layouts/</code> following an existing one and register it in <code>layouts/__init__.py</code>.</p>
+  </div>
+</section>
+
+<section id="faq">
+  <div class="wrap">
+    <h2>FAQ</h2>
+    <details>
+      <summary>The app says "Trofeo LCD (0416:5408) not found".</summary>
+      <p>Check that the panel's USB cable is connected to a motherboard header or port, and close the vendor software, which holds the device open. If it is still not found, libusb may not be able to access the device with its current driver; installing the WinUSB driver for that device (for example with Zadig) usually fixes this. Note that the vendor software may stop working while WinUSB is bound.</p>
+    </details>
+    <details>
+      <summary>The picture is upside down.</summary>
+      <p>Frames are rotated 180&deg; by default to match the common mounting orientation. Run with <code>--no-rotate</code>.</p>
+    </details>
+    <details>
+      <summary>The Claude or Codex card shows "no data".</summary>
+      <p>The app only reads what the official CLIs already store. Sign in to Claude Code or run Codex at least once on this PC. Codex limits update whenever a Codex session reports them, so the card may show when the data was last seen.</p>
+    </details>
+    <details>
+      <summary>Does it work without an NVIDIA GPU, or on macOS / Linux?</summary>
+      <p>GPU stats are skipped when NVML is unavailable. The app is developed and tested on Windows 11 only; it relies on Windows fonts and the Windows registry for the CPU name, so other platforms need small changes.</p>
+    </details>
+    <details>
+      <summary>Is this affiliated with Thermalright, Anthropic or OpenAI?</summary>
+      <p>No. This is an independent hobby project. All product names are trademarks of their respective owners.</p>
+    </details>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <span>trofeo-lcd &middot; built by <a href="https://github.com/geniuskey">geniuskey</a></span>
+    <span>USB protocol based on <a href="https://github.com/haven80/trofeo-lcd-rs">haven80/trofeo-lcd-rs</a></span>
+  </div>
+</footer>
+
+</body>
+</html>
