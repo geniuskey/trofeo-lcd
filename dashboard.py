@@ -1,8 +1,10 @@
 """PC status + Claude / Codex usage dashboard for the Trofeo Vision 9.16 LCD."""
 
 import argparse
+import base64
 import json
 import os
+import re
 import socket
 import threading
 import time
@@ -10,10 +12,11 @@ import urllib.error
 import urllib.request
 from collections import deque
 from datetime import datetime, timezone
+from functools import cache
 from pathlib import Path
 
 import psutil
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 from lcd import HEIGHT, WIDTH, LcdError, TrofeoLcd
 
@@ -22,28 +25,35 @@ CLAUDE_DIR = HOME / ".claude"
 CODEX_DIR = HOME / ".codex"
 FONTS = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
 
-BG = (8, 11, 18)
-CARD = (18, 23, 34)
-TRACK = (34, 41, 56)
-TEXT = (236, 240, 247)
-MUTED = (128, 138, 158)
-DIM = (82, 90, 108)
-C_CPU = (77, 163, 255)
-C_GPU = (118, 214, 114)
-C_RAM = (176, 124, 255)
-C_NET = (64, 214, 220)
-C_DISK = (255, 170, 77)
-C_VRAM = (90, 200, 160)
+BG = (6, 8, 13)
+CARD = (15, 19, 28)
+EDGE = (27, 33, 46)
+TRACK = (33, 40, 56)
+GRID = (24, 30, 42)
+TEXT = (238, 241, 247)
+MUTED = (136, 146, 166)
+DIM = (78, 87, 106)
+C_CPU = (82, 168, 255)
+C_GPU = (118, 214, 128)
+C_RAM = (178, 132, 255)
+C_NET = (64, 210, 228)
+C_DISK = (255, 128, 186)
+C_DRIVE = (120, 138, 170)
 C_CLAUDE = (217, 119, 87)
-C_CODEX = (120, 160, 255)
-AMBER = (255, 190, 60)
-RED = (255, 84, 84)
+C_CODEX = (124, 140, 255)
+OK = (96, 214, 140)
+WARN = (255, 184, 64)
+CRIT = (255, 86, 86)
+
+I_CPU, I_GPU, I_RAM, I_NET, I_DISK = "", "", "", "", ""
+I_TEMP, I_POWER, I_RESET, I_WARN = "", "", "", ""
 
 HISTORY = 90
-CLOCK_X1 = 276
-AI_X0 = 1270
+SS = 2
+M, G, P = 14, 12, 20
 
 
+@cache
 def font(name: str, size: int, variation: str | None = None) -> ImageFont.FreeTypeFont:
     f = ImageFont.truetype(str(FONTS / name), size)
     if variation:
@@ -51,34 +61,57 @@ def font(name: str, size: int, variation: str | None = None) -> ImageFont.FreeTy
     return f
 
 
-F_NUM_XL = font("bahnschrift.ttf", 150, "SemiBold")
-F_NUM_L = font("bahnschrift.ttf", 64, "SemiBold")
-F_NUM_M = font("bahnschrift.ttf", 34, "SemiBold")
-F_NUM_S = font("bahnschrift.ttf", 26, "Regular")
-F_LABEL = font("seguisb.ttf", 22)
-F_TEXT = font("segoeui.ttf", 22)
-F_TITLE = font("segoeuib.ttf", 34)
-F_SMALL = font("segoeui.ttf", 19)
+def num(size: int, weight: str = "SemiBold") -> ImageFont.FreeTypeFont:
+    return font("bahnschrift.ttf", size, weight)
+
+
+def ui(size: int, weight: str = "Semibold Text") -> ImageFont.FreeTypeFont:
+    return font("SegUIVar.ttf", size, weight)
+
+
+def icon(size: int) -> ImageFont.FreeTypeFont:
+    return font("SegoeIcons.ttf", size)
+
+
+@cache
+def digit_w(f: ImageFont.FreeTypeFont) -> float:
+    return max(f.getlength(ch) for ch in "0123456789")
+
+
+def advances(s: str, f: ImageFont.FreeTypeFont, tnum: bool, track: float) -> list[float]:
+    return [(digit_w(f) if tnum and ch.isdigit() else f.getlength(ch)) + track for ch in s]
+
+
+def tw(s: str, f: ImageFont.FreeTypeFont, tnum: bool = False, track: float = 0) -> float:
+    if not tnum and not track:
+        return f.getlength(s)
+    return sum(advances(s, f, tnum, track)) - track if s else 0
+
+
+@cache
+def gradient(w: int, h: int, top: float, bottom: float) -> Image.Image:
+    lut = [round((top + (bottom - top) * i / 255) * 255) for i in range(256)]
+    return Image.linear_gradient("L").resize((w, h)).point(lut)
 
 
 def mix(a, b, t: float):
     return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
 
 
-def level_color(pct: float, base):
-    if pct >= 90:
-        return RED
-    if pct >= 75:
-        return AMBER
+def level(pct: float, base, warn: float = 75, crit: float = 90):
+    if pct >= crit:
+        return CRIT
+    if pct >= warn:
+        return WARN
     return base
 
 
-def fmt_rate(bps: float) -> str:
-    for unit in ("B", "K", "M", "G"):
-        if bps < 1000 or unit == "G":
-            return f"{bps:.0f}{unit}" if unit == "B" or bps >= 100 else f"{bps:.1f}{unit}"
+def fmt_rate(bps: float) -> tuple[str, str]:
+    for unit in ("B/s", "KB/s", "MB/s", "GB/s"):
+        if bps < 1000 or unit == "GB/s":
+            return (f"{bps:.0f}" if unit == "B/s" or bps >= 100 else f"{bps:.1f}"), unit
         bps /= 1024
-    return ""
+    return "", ""
 
 
 def fmt_tokens(n: float) -> str:
@@ -91,13 +124,8 @@ def fmt_tokens(n: float) -> str:
     return f"{n:.0f}"
 
 
-def fmt_remaining(reset: datetime | None) -> str:
-    if reset is None:
-        return "-"
-    sec = (reset - datetime.now(timezone.utc)).total_seconds()
-    if sec <= 0:
-        return "reset"
-    d, rem = divmod(int(sec), 86400)
+def fmt_span(sec: float) -> str:
+    d, rem = divmod(int(max(sec, 0)), 86400)
     h, rem = divmod(rem, 3600)
     m = rem // 60
     if d:
@@ -105,6 +133,17 @@ def fmt_remaining(reset: datetime | None) -> str:
     if h:
         return f"{h}h {m:02d}m"
     return f"{m}m"
+
+
+def cpu_name() -> str:
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as k:
+            name = winreg.QueryValueEx(k, "ProcessorNameString")[0]
+    except OSError:
+        return ""
+    return " ".join(re.sub(r"\(R\)|\(TM\)|\d+th Gen|Intel|AMD|Core|CPU|Processor|\d+-Core|@.*", "", name).split())
 
 
 def today_start_utc() -> datetime:
@@ -122,65 +161,76 @@ def parse_ts(s: str) -> datetime | None:
 
 class SystemStats:
     def __init__(self) -> None:
-        self.cpu = deque([0.0] * HISTORY, HISTORY)
-        self.gpu = deque([0.0] * HISTORY, HISTORY)
-        self.ram = deque([0.0] * HISTORY, HISTORY)
-        self.vram = deque([0.0] * HISTORY, HISTORY)
-        self.net = deque([0.0] * HISTORY, HISTORY)
-        self.disk = deque([0.0] * HISTORY, HISTORY)
-        self.cores = psutil.cpu_count(logical=False) or 0
-        self.threads = psutil.cpu_count() or 0
-        self.cpu_top = 0.0
-        self.ram_used = self.ram_total = 0.0
+        self.cpu: deque[float] = deque(maxlen=HISTORY)
+        self.gpu: deque[float] = deque(maxlen=HISTORY)
+        self.net_down: deque[float] = deque(maxlen=HISTORY)
+        self.net_up: deque[float] = deque(maxlen=HISTORY)
+        self.disk_read: deque[float] = deque(maxlen=HISTORY)
+        self.disk_write: deque[float] = deque(maxlen=HISTORY)
+        self.cores: list[float] = []
+        self.ram_pct = self.ram_used = self.ram_total = 0.0
+        self.drives: list[tuple[str, float, float]] = []
         self.gpu_info: dict = {}
-        self.net_down = self.net_up = 0.0
-        self.disk_read = self.disk_write = 0.0
-        self.disk_c = psutil.disk_usage("C:\\").percent
+        self.gpu_name = ""
+        self.cpu_name = cpu_name()
         self._net = psutil.net_io_counters()
         self._disk = psutil.disk_io_counters()
         self._t = time.monotonic()
         psutil.cpu_percent(percpu=True)
         self._nvml = self._init_nvml()
         self._tick = 0
+        self._scan_drives()
 
     def _init_nvml(self):
         try:
             import pynvml
 
             pynvml.nvmlInit()
-            return pynvml, pynvml.nvmlDeviceGetHandleByIndex(0)
+            h = pynvml.nvmlDeviceGetHandleByIndex(0)
+            name = pynvml.nvmlDeviceGetName(h)
+            name = name.decode() if isinstance(name, bytes) else name
+            self.gpu_name = name.replace("NVIDIA", "").replace("GeForce", "").strip()
+            return pynvml, h
         except Exception:
             return None
+
+    def _scan_drives(self) -> None:
+        drives = []
+        for part in psutil.disk_partitions():
+            if "fixed" not in part.opts:
+                continue
+            try:
+                u = psutil.disk_usage(part.mountpoint)
+            except OSError:
+                continue
+            drives.append((part.mountpoint.rstrip(":\\/")[:2] or part.mountpoint, u.percent, u.free / 2**30))
+        self.drives = drives
 
     def update(self) -> None:
         now = time.monotonic()
         dt = max(now - self._t, 1e-3)
         self._t = now
 
-        per = psutil.cpu_percent(percpu=True)
-        self.cpu.append(sum(per) / len(per))
-        self.cpu_top = max(per)
+        self.cores = psutil.cpu_percent(percpu=True)
+        self.cpu.append(sum(self.cores) / len(self.cores))
 
         vm = psutil.virtual_memory()
-        self.ram_used, self.ram_total = vm.used / 2**30, vm.total / 2**30
-        self.ram.append(vm.percent)
+        self.ram_pct, self.ram_used, self.ram_total = vm.percent, vm.used / 2**30, vm.total / 2**30
 
         net = psutil.net_io_counters()
-        self.net_down = (net.bytes_recv - self._net.bytes_recv) / dt
-        self.net_up = (net.bytes_sent - self._net.bytes_sent) / dt
+        self.net_down.append(max(net.bytes_recv - self._net.bytes_recv, 0) / dt)
+        self.net_up.append(max(net.bytes_sent - self._net.bytes_sent, 0) / dt)
         self._net = net
-        self.net.append(self.net_down)
 
         disk = psutil.disk_io_counters()
         if disk and self._disk:
-            self.disk_read = (disk.read_bytes - self._disk.read_bytes) / dt
-            self.disk_write = (disk.write_bytes - self._disk.write_bytes) / dt
+            self.disk_read.append(max(disk.read_bytes - self._disk.read_bytes, 0) / dt)
+            self.disk_write.append(max(disk.write_bytes - self._disk.write_bytes, 0) / dt)
         self._disk = disk
-        self.disk.append(self.disk_read + self.disk_write)
 
         self._tick += 1
         if self._tick % 30 == 0:
-            self.disk_c = psutil.disk_usage("C:\\").percent
+            self._scan_drives()
 
         if self._nvml:
             nv, h = self._nvml
@@ -194,13 +244,8 @@ class SystemStats:
                     "mem_used": mem.used / 2**30,
                     "mem_total": mem.total / 2**30,
                 }
-                try:
-                    info["fan"] = nv.nvmlDeviceGetFanSpeed(h)
-                except nv.NVMLError:
-                    pass
                 self.gpu_info = info
                 self.gpu.append(info["util"])
-                self.vram.append(info["mem_used"] / info["mem_total"] * 100)
             except nv.NVMLError:
                 pass
 
@@ -208,34 +253,54 @@ class SystemStats:
 # ---------------------------------------------------------------- AI usage
 
 class UsageWindow:
-    def __init__(self, pct: float | None = None, reset: datetime | None = None) -> None:
-        self.pct = pct
-        self.reset = reset
+    def __init__(self, length: float, label: str = "") -> None:
+        self.length = length
+        self.label = label
+        self.pct: float | None = None
+        self.reset: datetime | None = None
+        self.severity = ""
 
-    def current(self) -> float | None:
-        if self.pct is not None and self.reset and self.reset <= datetime.now(timezone.utc):
-            return 0.0
-        return self.pct
+    def state(self) -> tuple[float | None, float | None, float | None]:
+        """(used %, elapsed fraction of the window, seconds until reset)"""
+        if self.pct is None:
+            return None, None, None
+        if self.reset is None:
+            return self.pct, None, None
+        left = (self.reset - datetime.now(timezone.utc)).total_seconds()
+        if left <= 0:
+            return 0.0, None, None
+        return self.pct, min(max(1 - left / self.length, 0.0), 1.0), left
 
 
 class ClaudeUsage:
     URL = "https://api.anthropic.com/api/oauth/usage"
 
     def __init__(self) -> None:
-        self.five = UsageWindow()
-        self.week = UsageWindow()
+        self.five = UsageWindow(5 * 3600)
+        self.week = UsageWindow(7 * 86400)
+        self.scoped: list[UsageWindow] = []
         self.plan = ""
         self.error = ""
         self.updated: float = 0
-        self.tok_in = self.tok_out = 0
+        self.hourly_in = [0] * 24
+        self.hourly_out = [0] * 24
         self._seen: set[str] = set()
         self._offsets: dict[Path, int] = {}
         self._day = None
 
+    @property
+    def tok_in(self) -> int:
+        return sum(self.hourly_in)
+
+    @property
+    def tok_out(self) -> int:
+        return sum(self.hourly_out)
+
     def fetch_limits(self) -> None:
         try:
             creds = json.loads((CLAUDE_DIR / ".credentials.json").read_text(encoding="utf-8"))["claudeAiOauth"]
-            self.plan = (creds.get("subscriptionType") or "").title()
+            tier = re.search(r"max_(\d+x)", creds.get("rateLimitTier") or "")
+            self.plan = f"Max {tier.group(1)}" if tier else (creds.get("subscriptionType") or "").title()
             req = urllib.request.Request(self.URL, headers={
                 "Authorization": f"Bearer {creds['accessToken']}",
                 "anthropic-beta": "oauth-2025-04-20",
@@ -246,12 +311,30 @@ class ClaudeUsage:
                 d = data.get(key) or {}
                 win.pct = d.get("utilization")
                 win.reset = parse_ts(d.get("resets_at") or "")
+                win.severity = ""
+            scoped = []
+            for lim in data.get("limits") or []:
+                kind, sev = lim.get("kind"), lim.get("severity") or ""
+                if kind == "session":
+                    self.five.severity = sev
+                elif kind == "weekly_all":
+                    self.week.severity = sev
+                elif kind == "weekly_scoped":
+                    model = ((lim.get("scope") or {}).get("model") or {}).get("display_name")
+                    win = UsageWindow(7 * 86400, model or "Scoped")
+                    win.pct, win.reset, win.severity = lim.get("percent"), parse_ts(lim.get("resets_at") or ""), sev
+                    scoped.append(win)
+            self.scoped = scoped
             self.error = ""
             self.updated = time.time()
         except urllib.error.HTTPError as e:
-            self.error = "token expired" if e.code == 401 else f"HTTP {e.code}"
-        except Exception as e:
-            self.error = type(e).__name__
+            self.error = "expired" if e.code in (401, 403) else f"HTTP {e.code}"
+        except (FileNotFoundError, KeyError):
+            self.error = "no login"
+        except OSError:
+            self.error = "offline"
+        except Exception:
+            self.error = "error"
 
     def scan_tokens(self) -> None:
         start = today_start_utc()
@@ -259,7 +342,8 @@ class ClaudeUsage:
             self._day = start
             self._seen.clear()
             self._offsets.clear()
-            self.tok_in = self.tok_out = 0
+            self.hourly_in = [0] * 24
+            self.hourly_out = [0] * 24
         cutoff = start.timestamp()
         for path in (CLAUDE_DIR / "projects").rglob("*.jsonl"):
             try:
@@ -290,44 +374,60 @@ class ClaudeUsage:
                 if not usage or not mid or mid in self._seen or not ts or ts < start:
                     continue
                 self._seen.add(mid)
-                self.tok_in += (usage.get("input_tokens") or 0) + (usage.get("cache_creation_input_tokens") or 0)
-                self.tok_out += usage.get("output_tokens") or 0
+                hour = ts.astimezone().hour
+                self.hourly_in[hour] += (usage.get("input_tokens") or 0) + (usage.get("cache_creation_input_tokens") or 0)
+                self.hourly_out[hour] += usage.get("output_tokens") or 0
 
 
 class CodexUsage:
     def __init__(self) -> None:
-        self.five = UsageWindow()
-        self.week = UsageWindow()
+        self.five = UsageWindow(5 * 3600)
+        self.week = UsageWindow(7 * 86400)
+        self.scoped: list[UsageWindow] = []
         self.plan = ""
+        self.limited = ""
         self.error = ""
         self.updated: float = 0
-        self.tok_in = self.tok_out = 0
-        self._files: dict[Path, tuple[int, dict]] = {}
+        self.hourly_in = [0] * 24
+        self.hourly_out = [0] * 24
+        self._files: dict[Path, tuple[int, dict | None]] = {}
         self._latest_ts = ""
         self._day = None
 
-    def scan(self) -> None:
-        start = today_start_utc()
-        if self._day != start:
-            self._day = start
-            self._files.clear()
-        cutoff = start.timestamp() - 86400 * 7
-        sessions = CODEX_DIR / "sessions"
-        if not sessions.exists():
-            self.error = "no sessions"
-            return
+    @property
+    def tok_in(self) -> int:
+        return sum(self.hourly_in)
+
+    @property
+    def tok_out(self) -> int:
+        return sum(self.hourly_out)
+
+    def _read_plan(self) -> None:
         try:
             auth = json.loads((CODEX_DIR / "auth.json").read_text(encoding="utf-8"))
             claims = auth.get("tokens", {}).get("id_token", "")
             if isinstance(claims, str) and claims.count(".") == 2:
-                import base64
-
                 body = claims.split(".")[1]
                 body += "=" * (-len(body) % 4)
                 info = json.loads(base64.urlsafe_b64decode(body)).get("https://api.openai.com/auth", {})
                 self.plan = (info.get("chatgpt_plan_type") or "").title()
         except Exception:
             pass
+
+    def scan(self) -> None:
+        start = today_start_utc()
+        if self._day != start:
+            self._day = start
+            self._files.clear()
+            self.hourly_in = [0] * 24
+            self.hourly_out = [0] * 24
+        cutoff = start.timestamp() - 86400 * 7
+        sessions = CODEX_DIR / "sessions"
+        if not sessions.exists():
+            self.error = "no data"
+            return
+        if not self.plan:
+            self._read_plan()
 
         for path in sessions.rglob("rollout-*.jsonl"):
             try:
@@ -336,7 +436,7 @@ class CodexUsage:
                 continue
             if st.st_mtime < cutoff:
                 continue
-            size, state = self._files.get(path, (0, {"base": None, "last": None}))
+            size, prev = self._files.get(path, (0, None))
             if st.st_size <= size:
                 continue
             with open(path, "rb") as f:
@@ -355,33 +455,32 @@ class CodexUsage:
                     continue
                 ts_s = rec.get("timestamp", "")
                 ts = parse_ts(ts_s)
-                total = ((payload.get("info") or {}).get("total_token_usage")) or None
+                total = (payload.get("info") or {}).get("total_token_usage")
                 if total and ts:
-                    if ts < start:
-                        state["base"] = total
-                    else:
-                        state["last"] = total
+                    if ts >= start:
+                        base = prev or {}
+                        hour = ts.astimezone().hour
+                        self.hourly_in[hour] += max(
+                            (total.get("input_tokens", 0) - total.get("cached_input_tokens", 0))
+                            - (base.get("input_tokens", 0) - base.get("cached_input_tokens", 0)), 0)
+                        self.hourly_out[hour] += max(total.get("output_tokens", 0) - base.get("output_tokens", 0), 0)
+                    prev = total
                 rl = payload.get("rate_limits")
-                if rl and ts_s >= self._latest_ts:
+                if rl and (rl.get("primary") or rl.get("secondary")) and ts_s >= self._latest_ts:
                     self._latest_ts = ts_s
+                    self.limited = rl.get("rate_limit_reached_type") or ""
+                    if rl.get("plan_type"):
+                        self.plan = rl["plan_type"].title()
                     for key, win in (("primary", self.five), ("secondary", self.week)):
                         d = rl.get(key) or {}
                         win.pct = d.get("used_percent")
+                        if d.get("window_minutes"):
+                            win.length = d["window_minutes"] * 60
                         r = d.get("resets_at")
                         win.reset = datetime.fromtimestamp(r, timezone.utc) if r else None
                     self.updated = ts.timestamp() if ts else 0
-            self._files[path] = (size + end, state)
-
-        tin = tout = 0
-        for _, state in self._files.values():
-            last, base = state["last"], state["base"] or {}
-            if not last:
-                continue
-            tin += (last.get("input_tokens", 0) - last.get("cached_input_tokens", 0)) - (
-                base.get("input_tokens", 0) - base.get("cached_input_tokens", 0))
-            tout += last.get("output_tokens", 0) - base.get("output_tokens", 0)
-        self.tok_in, self.tok_out = tin, tout
-        self.error = "" if self.five.pct is not None else "no data"
+            self._files[path] = (size + end, prev)
+        self.error = "limited" if self.limited else "" if self.five.pct is not None else "no data"
 
 
 class UsagePoller(threading.Thread):
@@ -406,137 +505,360 @@ class UsagePoller(threading.Thread):
 
 # ---------------------------------------------------------------- rendering
 
-class Renderer:
-    M = 16
-    TILE_H = (HEIGHT - 16 * 3) // 2
+class Canvas:
+    """Shapes are drawn supersampled for anti-aliasing; text is drawn afterwards at native size."""
 
+    def __init__(self) -> None:
+        self.img = Image.new("RGB", (WIDTH * SS, HEIGHT * SS), BG)
+        self.d = ImageDraw.Draw(self.img)
+        self.texts: list[tuple] = []
+
+    def rect(self, box, r: float = 0, fill=None, outline=None, width: float = 0) -> None:
+        x0, y0, x1, y1 = (round(v * SS) for v in box)
+        if x1 - x0 < 1 or y1 - y0 < 1:
+            return
+        r = min(r * SS, (x1 - x0) / 2, (y1 - y0) / 2)
+        self.d.rounded_rectangle((x0, y0, x1 - 1, y1 - 1), radius=int(r), fill=fill, outline=outline,
+                                 width=round(width * SS) if outline else 0)
+
+    def line(self, pts, fill, width: float) -> None:
+        self.d.line([(x * SS, y * SS) for x, y in pts], fill=fill, width=round(width * SS), joint="curve")
+
+    def circle(self, cx: float, cy: float, r: float, fill) -> None:
+        self.d.ellipse(((cx - r) * SS, (cy - r) * SS, (cx + r) * SS, (cy + r) * SS), fill=fill)
+
+    def area(self, pts, base: float, box, color, top: float, bottom: float) -> None:
+        bx, by = round(box[0] * SS), round(box[1] * SS)
+        w, h = round(box[2] * SS) - bx, round(box[3] * SS) - by
+        mask = Image.new("L", (w, h), 0)
+        poly = [(x * SS - bx, y * SS - by) for x, y in pts]
+        poly += [(poly[-1][0], base * SS - by), (poly[0][0], base * SS - by)]
+        ImageDraw.Draw(mask).polygon(poly, fill=255)
+        self.img.paste(color, (bx, by, bx + w, by + h), ImageChops.multiply(mask, gradient(w, h, top, bottom)))
+
+    def text(self, xy, s: str, f, fill, anchor: str = "la", tnum: bool = False, track: float = 0) -> None:
+        self.texts.append((xy, s, f, fill, anchor, tnum, track))
+
+    def finish(self) -> Image.Image:
+        out = self.img.reduce(SS)
+        d = ImageDraw.Draw(out)
+        for (x, y), s, f, fill, anchor, tnum, track in self.texts:
+            if not tnum and not track:
+                d.text((x, y), s, font=f, fill=fill, anchor=anchor)
+                continue
+            ws = advances(s, f, tnum, track)
+            x -= {"l": 0, "m": (sum(ws) - track) / 2, "r": sum(ws) - track}[anchor[0]]
+            for ch, w in zip(s, ws):
+                d.text((x + (w - track) / 2, y), ch, font=f, fill=fill, anchor="m" + anchor[1])
+                x += w
+        return out
+
+
+class Renderer:
     def __init__(self, sysstats: SystemStats, claude: ClaudeUsage, codex: CodexUsage) -> None:
         self.s, self.claude, self.codex = sysstats, claude, codex
         self.host = socket.gethostname()
+        widths = [232, 224, 224, 224, 246]
+        ai_w = (WIDTH - 2 * M - 6 * G - sum(widths)) // 2
+        self.boxes, x = [], M
+        for w in widths + [ai_w, ai_w]:
+            self.boxes.append((x, M, x + w, HEIGHT - M))
+            x += w + G
 
     def render(self) -> Image.Image:
-        img = Image.new("RGB", (WIDTH, HEIGHT), BG)
-        d = ImageDraw.Draw(img)
-        M, TH = self.M, self.TILE_H
+        c = Canvas()
+        clock, cpu, gpu, mem, io, claude, codex = self.boxes
+        self.clock(c, clock)
+        self.cpu(c, cpu)
+        self.gpu(c, gpu)
+        self.memory(c, mem)
+        self.io(c, io)
+        self.ai(c, claude, "Claude", C_CLAUDE, self.claude)
+        self.ai(c, codex, "Codex", C_CODEX, self.codex)
+        return c.finish()
 
-        self.clock(d, (M, M, CLOCK_X1, HEIGHT - M))
+    # ------------------------------------------------------------ primitives
 
+    def card(self, c: Canvas, box) -> None:
+        c.rect(box, 22, fill=CARD, outline=EDGE, width=1)
+
+    def label(self, c: Canvas, x0: float, x1: float, y: float, text: str, glyph: str, color, note: str = "") -> None:
+        fl = ui(19, "Semibold Text")
+        c.text((x0, y), glyph, icon(22), color, "lm")
+        c.text((x0 + 31, y), text, fl, MUTED, "lm", track=2.2)
+        if note:
+            fn = ui(19, "Regular")
+            room = x1 - x0 - 31 - tw(text, fl, track=2.2) - 14
+            if tw(note, fn) > room:
+                words = note.split()
+                i = max(range(len(words)), key=lambda k: sum(ch.isdigit() for ch in words[k]))
+                cands = [" ".join(words[i:j]) for j in range(len(words), i, -1)]
+                note = next((w for w in cands if tw(w, fn) <= room), words[i])
+            c.text((x1, y), note, fn, DIM, "rm")
+
+    def value(self, c: Canvas, x: float, y: float, val: str, unit: str, size: int, color=TEXT,
+              anchor: str = "l") -> None:
+        fv, fu = num(size), num(int(size * 0.42), "Regular")
+        vw = tw(val, fv, tnum=True)
+        total = vw + (tw(unit, fu) + size * 0.07 if unit else 0)
+        x -= {"l": 0, "m": total / 2, "r": total}[anchor]
+        c.text((x, y), val, fv, color, "ls", tnum=True)
+        if unit:
+            c.text((x + vw + size * 0.07, y), unit, fu, MUTED, "ls")
+
+    def bar(self, c: Canvas, box, pct: float | None, color) -> None:
+        x0, y0, x1, y1 = box
+        h = y1 - y0
+        c.rect(box, h / 2, fill=TRACK)
+        if pct:
+            w = (x1 - x0) * min(max(pct, 0), 100) / 100
+            c.rect((x0, y0, x0 + w, y1), h / 2, fill=color)
+
+    def chart(self, c: Canvas, box, hist, top: float | None, color) -> None:
+        x0, y0, x1, y1 = box
+        for frac in (0.25, 0.5, 0.75):
+            y = y1 - (y1 - y0) * frac
+            c.line([(x0, y), (x1, y)], GRID, 1)
+        c.line([(x0, y1), (x1, y1)], TRACK, 1.5)
+        vals = list(hist)
+        if len(vals) < 2:
+            return
+        top = top or max(max(vals) * 1.15, 1.0)
+        step = (x1 - x0) / (HISTORY - 1)
+        sx = x1 - (len(vals) - 1) * step
+        pts = [(sx + i * step, y1 - min(v / top, 1.0) * (y1 - y0)) for i, v in enumerate(vals)]
+        c.area(pts, y1, box, color, 0.42, 0.02)
+        c.line(pts, color, 2.4)
+        c.circle(*pts[-1], 4.5, color)
+
+    def mirror(self, c: Canvas, box, upper, lower, cu, cl, floor: float) -> None:
+        x0, y0, x1, y1 = box
+        mid = (y0 + y1) / 2
+        c.line([(x0, mid), (x1, mid)], TRACK, 1.5)
+        a, b = list(upper), list(lower)
+        if len(a) < 2:
+            return
+        top = max(max(a), max(b), floor) * 1.1
+        step = (x1 - x0) / (HISTORY - 1)
+        sx = x1 - (len(a) - 1) * step
+        pa = [(sx + i * step, mid - min(v / top, 1.0) * (mid - y0)) for i, v in enumerate(a)]
+        pb = [(sx + i * step, mid + min(v / top, 1.0) * (y1 - mid)) for i, v in enumerate(b)]
+        c.area(pa, mid, (x0, y0, x1, mid), cu, 0.45, 0.04)
+        c.area(pb, mid, (x0, mid, x1, y1), cl, 0.04, 0.45)
+        c.line(pa, cu, 2)
+        c.line(pb, cl, 2)
+
+    # ------------------------------------------------------------ cards
+
+    def clock(self, c: Canvas, box) -> None:
+        x0, y0, x1, y1 = box
+        cx = (x0 + x1) / 2
+        now = datetime.now()
+        f = num(150, "SemiBold")
+        c.text((cx, y0 + 152), now.strftime("%H"), f, TEXT, "ms", tnum=True)
+        c.text((cx, y0 + 282), now.strftime("%M"), num(150, "Light"), TEXT, "ms", tnum=True)
+        sx0, sx1, sy = x0 + 34, x1 - 34, y0 + 306
+        c.rect((sx0, sy - 1.5, sx1, sy + 1.5), 1.5, fill=TRACK)
+        c.rect((sx0, sy - 1.5, sx0 + (sx1 - sx0) * now.second / 59, sy + 1.5), 1.5, fill=MUTED)
+        c.text((cx, y0 + 344), now.strftime("%a  %b %d").upper(), ui(22, "Semibold Text"), TEXT, "mm", track=2)
+        up = fmt_span(time.time() - psutil.boot_time())
+        c.text((cx, y1 - 52), self.host, ui(20, "Regular"), MUTED, "mm")
+        c.text((cx, y1 - 24), f"up {up}", ui(20, "Regular"), DIM, "mm")
+
+    def cpu(self, c: Canvas, box) -> None:
+        s = self.s
+        x0, y0, x1, y1 = box
+        self.card(c, box)
+        self.label(c, x0 + P, x1 - P, y0 + 34, "CPU", I_CPU, C_CPU, s.cpu_name or f"{len(s.cores)} threads")
+        self.value(c, x0 + P, y0 + 132, f"{s.cpu[-1]:.0f}" if s.cpu else "—", "%", 86)
+        cores = s.cores or [0.0]
+        n, gap = len(cores), 3
+        w = (x1 - x0 - 2 * P - gap * (n - 1)) / n
+        by0, by1 = y0 + 158, y0 + 200
+        for i, v in enumerate(cores):
+            bx = x0 + P + i * (w + gap)
+            c.rect((bx, by0, bx + w, by1), 2.5, fill=TRACK)
+            c.rect((bx, by1 - (by1 - by0) * v / 100, bx + w, by1), 2.5, fill=mix(C_CPU, TEXT, v / 250))
+        self.chart(c, (x0 + P, y0 + 226, x1 - P, y1 - P), s.cpu, 100, C_CPU)
+
+    def gpu(self, c: Canvas, box) -> None:
         s, g = self.s, self.s.gpu_info
-        x0, tw = CLOCK_X1 + M, (AI_X0 - CLOCK_X1 - 4 * M) // 3
-        cols = [x0 + i * (tw + M) for i in range(3)]
-        rows = [M, M * 2 + TH]
+        x0, y0, x1, y1 = box
+        self.card(c, box)
+        self.label(c, x0 + P, x1 - P, y0 + 34, "GPU", I_GPU, C_GPU, s.gpu_name)
+        if not g:
+            self.value(c, x0 + P, y0 + 132, "—", "", 86, DIM)
+            c.text((x0 + P, y0 + 180), "NVML unavailable", ui(20, "Regular"), DIM, "lm")
+            return
+        self.value(c, x0 + P, y0 + 132, f"{g['util']}", "%", 86)
+        fs, fu, fi, y = num(30), num(18, "Regular"), icon(20), y0 + 190
+        temp, power = f"{g['temp']}", f"{g['power']:.0f}"
+        tcol = level(g["temp"], TEXT, 80, 88)
+        c.text((x0 + P, y - 11), I_TEMP, fi, tcol if tcol != TEXT else MUTED, "lm")
+        c.text((x0 + P + 22, y), temp, fs, tcol, "ls", tnum=True)
+        c.text((x0 + P + 24 + tw(temp, fs, True), y), "°C", fu, MUTED, "ls")
+        px = x1 - P - tw("W", fu) - 3 - tw(power, fs, True)
+        c.text((px - 22, y - 11), I_POWER, fi, MUTED, "lm")
+        c.text((px, y), power, fs, TEXT, "ls", tnum=True)
+        c.text((x1 - P, y), "W", fu, MUTED, "rs")
+        self.chart(c, (x0 + P, y0 + 226, x1 - P, y1 - P), s.gpu, 100, C_GPU)
 
-        self.tile(d, (cols[0], rows[0], cols[0] + tw, rows[0] + TH), "CPU", C_CPU,
-                  f"{s.cpu[-1]:.0f}", "%", [f"{s.cores}C / {s.threads}T", f"peak {s.cpu_top:.0f}%"],
-                  s.cpu, 100, s.cpu[-1])
-        if g:
-            gpu_sub = [f"{g['temp']}°C · {g['power']:.0f}W"]
-            if "fan" in g:
-                gpu_sub.append(f"fan {g['fan']}%")
-            self.tile(d, (cols[1], rows[0], cols[1] + tw, rows[0] + TH), "GPU", C_GPU,
-                      f"{g['util']}", "%", gpu_sub, s.gpu, 100, g["util"])
-        else:
-            self.tile(d, (cols[1], rows[0], cols[1] + tw, rows[0] + TH), "GPU", C_GPU,
-                      "-", "", ["NVML unavailable"], s.gpu, 100, 0)
-        self.tile(d, (cols[2], rows[0], cols[2] + tw, rows[0] + TH), "MEMORY", C_RAM,
-                  f"{s.ram[-1]:.0f}", "%", [f"{s.ram_used:.1f} / {s.ram_total:.0f} GB"],
-                  s.ram, 100, s.ram[-1])
-        self.tile(d, (cols[0], rows[1], cols[0] + tw, rows[1] + TH), "NETWORK", C_NET,
-                  fmt_rate(s.net_down), "/s", [f"up {fmt_rate(s.net_up)}/s"],
-                  s.net, None, 0)
-        self.tile(d, (cols[1], rows[1], cols[1] + tw, rows[1] + TH), "DISK", C_DISK,
-                  fmt_rate(s.disk_read + s.disk_write), "/s",
-                  [f"R {fmt_rate(s.disk_read)}  W {fmt_rate(s.disk_write)}", f"C: {s.disk_c:.0f}%"],
-                  s.disk, None, 0)
+    def memory(self, c: Canvas, box) -> None:
+        s, g = self.s, self.s.gpu_info
+        x0, y0, x1, y1 = box
+        self.card(c, box)
+        self.label(c, x0 + P, x1 - P, y0 + 34, "MEMORY", I_RAM, C_RAM)
+        self.value(c, x0 + P, y0 + 132, f"{s.ram_pct:.0f}", "%", 86, level(s.ram_pct, TEXT, 85, 95))
+        c.text((x0 + P, y0 + 168), f"{s.ram_used:.1f} / {s.ram_total:.0f} GB", num(23, "Regular"), MUTED, "ls")
+        self.bar(c, (x0 + P, y0 + 184, x1 - P, y0 + 196), s.ram_pct, level(s.ram_pct, C_RAM, 85, 95))
+        ly = y0 + 236
         if g:
             vp = g["mem_used"] / g["mem_total"] * 100
-            self.tile(d, (cols[2], rows[1], cols[2] + tw, rows[1] + TH), "VRAM", C_VRAM,
-                      f"{vp:.0f}", "%", [f"{g['mem_used']:.1f} / {g['mem_total']:.0f} GB"],
-                      s.vram, 100, vp)
+            c.text((x0 + P, ly), "VRAM", ui(19, "Semibold Text"), MUTED, "lm", track=2.2)
+            c.text((x1 - P, ly + 9), f"{vp:.0f}%", num(30), level(vp, TEXT, 85, 95), "rs", tnum=True)
+            c.text((x0 + P, ly + 30), f"{g['mem_used']:.1f} / {g['mem_total']:.0f} GB", num(20, "Regular"), MUTED, "lm")
+            self.bar(c, (x0 + P, ly + 48, x1 - P, ly + 56), vp, level(vp, C_GPU, 85, 95))
+        drives = s.drives[:8]
+        if drives:
+            dy0, dy1 = y1 - 92, y1 - 44
+            worst = max(drives, key=lambda d: d[1])
+            if worst[1] >= 90:
+                wcol = level(worst[1], C_DRIVE, 90, 95)
+                c.text((x0 + P, dy0 - 23), I_WARN, icon(19), wcol, "lm")
+                c.text((x0 + P + 27, dy0 - 22), f"{worst[0]}: {worst[2]:.0f} GB free", ui(19, "Semibold Text"), wcol, "lm")
+            else:
+                c.text((x0 + P, dy0 - 22), "DRIVES", ui(19, "Semibold Text"), MUTED, "lm", track=2.2)
+            n, gap = len(drives), 8
+            w = (x1 - x0 - 2 * P - gap * (n - 1)) / n
+            for i, (name, pct, _) in enumerate(drives):
+                bx = x0 + P + i * (w + gap)
+                col = level(pct, C_DRIVE, 90, 95)
+                c.rect((bx, dy0, bx + w, dy1), 4, fill=TRACK)
+                c.rect((bx, dy1 - (dy1 - dy0) * pct / 100, bx + w, dy1), 4, fill=col)
+                c.text((bx + w / 2, dy1 + 18), name, ui(18, "Semibold Text"), MUTED if pct < 90 else col, "mm")
 
-        ax = AI_X0
-        self.ai_card(d, (ax, rows[0], WIDTH - M, rows[0] + TH), "Claude", C_CLAUDE, self.claude)
-        self.ai_card(d, (ax, rows[1], WIDTH - M, rows[1] + TH), "Codex", C_CODEX, self.codex)
-        return img
-
-    def card(self, d: ImageDraw.ImageDraw, box) -> None:
-        d.rounded_rectangle(box, radius=20, fill=CARD)
-
-    def clock(self, d: ImageDraw.ImageDraw, box) -> None:
-        self.card(d, box)
+    def io(self, c: Canvas, box) -> None:
+        s = self.s
         x0, y0, x1, y1 = box
-        cx = (x0 + x1) // 2
-        now = datetime.now()
-        d.text((cx, y0 + 40), now.strftime("%a, %b %d").upper(), font=F_LABEL, fill=MUTED, anchor="mt")
-        d.text((cx, y0 + 175), now.strftime("%H:%M"), font=F_NUM_L.font_variant(size=96), fill=TEXT, anchor="mm")
-        d.text((cx, y0 + 265), now.strftime("%S"), font=F_NUM_M, fill=DIM, anchor="mm")
-        up = int(time.time() - psutil.boot_time())
-        days, rem = divmod(up, 86400)
-        up_s = f"{days}d {rem // 3600}h" if days else f"{rem // 3600}h {rem % 3600 // 60}m"
-        d.line((x0 + 30, y1 - 100, x1 - 30, y1 - 100), fill=TRACK, width=2)
-        d.text((cx, y1 - 70), self.host, font=F_LABEL, fill=TEXT, anchor="mm")
-        d.text((cx, y1 - 38), f"uptime {up_s}", font=F_SMALL, fill=MUTED, anchor="mm")
+        self.card(c, box)
+        mid = (y0 + y1) / 2
+        fs, fu, fl = num(28), num(17, "Regular"), ui(17, "Semibold Text")
+        for top, title, glyph, color, a, b, la, lb in (
+            (y0, "NETWORK", I_NET, C_NET, s.net_down, s.net_up, "DOWN", "UP"),
+            (mid, "DISK", I_DISK, C_DISK, s.disk_read, s.disk_write, "READ", "WRITE"),
+        ):
+            self.label(c, x0 + P, x1 - P, top + 34, title, glyph, color)
+            lower = mix(color, CARD, 0.4)
+            for row, (hist, tag, tcol, vcol) in enumerate(((a, la, color, TEXT), (b, lb, lower, MUTED))):
+                y = top + 76 + row * 30
+                v, unit = fmt_rate(hist[-1] if hist else 0)
+                c.text((x0 + P, y), tag, fl, tcol, "ls", track=1)
+                c.text((x1 - P - tw(unit, fu) - 4, y), v, fs, vcol, "rs", tnum=True)
+                c.text((x1 - P, y), unit, fu, DIM, "rs")
+            self.mirror(c, (x0 + P, top + 122, x1 - P, top + 197), a, b, color, lower, 64 * 1024)
 
-    def tile(self, d, box, label, color, value, unit, subs, hist, hmax, pct) -> None:
-        self.card(d, box)
+    def ai(self, c: Canvas, box, name: str, color, u) -> None:
         x0, y0, x1, y1 = box
-        p = 20
-        d.ellipse((x0 + p, y0 + p + 6, x0 + p + 10, y0 + p + 16), fill=color)
-        d.text((x0 + p + 18, y0 + p), label, font=F_LABEL, fill=MUTED)
-        vcol = level_color(pct, TEXT) if hmax else TEXT
-        d.text((x0 + p, y0 + 50), value, font=F_NUM_L, fill=vcol)
-        vw = d.textlength(value, font=F_NUM_L)
-        d.text((x0 + p + vw + 6, y0 + 84), unit, font=F_NUM_S, fill=MUTED)
-        if subs:
-            d.text((x0 + p, y0 + 128), subs[0], font=F_SMALL, fill=TEXT, anchor="lm")
-        if len(subs) > 1:
-            d.text((x1 - p, y0 + 128), subs[1], font=F_SMALL, fill=MUTED, anchor="rm")
-        self.spark(d, (x0 + p, y0 + 150, x1 - p, y1 - 14), hist, hmax, color)
+        self.card(c, box)
+        hy = y0 + 36
+        c.rect((x0 + P, hy - 12, x0 + P + 5, hy + 12), 2.5, fill=color)
+        fn, fp, fs = ui(30, "Semibold Display"), ui(16, "Semibold Text"), ui(18, "Regular")
+        c.text((x0 + P + 16, hy), name, fn, TEXT, "lm")
+        status, scol = self.status(u)
+        sx = x1 - P - (tw(status, fs) + 22 if status else 0)
+        tx, plan = x0 + P + 16 + tw(name, fn) + 12, u.plan.upper()
+        pw = tw(plan, fp, track=1.5) + 20
+        if plan and tx + pw <= sx:
+            c.rect((tx, hy - 13, tx + pw, hy + 13), 13, fill=mix(CARD, color, 0.22))
+            c.text((tx + pw / 2, hy + 1), plan, fp, color, "mm", track=1.5)
+        if status:
+            c.text((x1 - P, hy + 1), status, fs, scol, "rm")
+            c.circle(x1 - P - tw(status, fs) - 12, hy + 1, 4, scol)
 
-    def spark(self, d, box, hist, hmax, color) -> None:
-        x0, y0, x1, y1 = box
-        vals = list(hist)
-        top = hmax or max(max(vals), 1.0) * 1.15
-        n = len(vals)
-        step = (x1 - x0) / (n - 1)
-        pts = [(x0 + i * step, y1 - min(v / top, 1.0) * (y1 - y0)) for i, v in enumerate(vals)]
-        d.polygon([(x0, y1)] + pts + [(x1, y1)], fill=mix(CARD, color, 0.18))
-        d.line(pts, fill=color, width=3, joint="curve")
+        for i, (title, win) in enumerate((("5 HOUR", u.five), ("WEEK", u.week))):
+            self.window(c, x0 + P, x1 - P, y0 + 70 + i * 126, title, win, color)
+        for win in u.scoped[:1]:
+            self.scoped(c, x0 + P, x1 - P, y0 + 334, win, color)
 
-    def ai_card(self, d, box, name, color, u) -> None:
-        self.card(d, box)
-        x0, y0, x1, y1 = box
-        p = 24
-        d.rounded_rectangle((x0, y0 + 20, x0 + 6, y1 - 20), radius=3, fill=color)
-        d.text((x0 + p + 4, y0 + 14), name, font=F_TITLE, fill=TEXT)
-        nw = d.textlength(name, font=F_TITLE)
-        if u.plan:
-            tx = x0 + p + 4 + nw + 14
-            pw = d.textlength(u.plan, font=F_SMALL) + 20
-            d.rounded_rectangle((tx, y0 + 24, tx + pw, y0 + 52), radius=14, fill=mix(CARD, color, 0.25))
-            d.text((tx + pw / 2, y0 + 38), u.plan, font=F_SMALL, fill=color, anchor="mm")
-        right = f"today  in {fmt_tokens(u.tok_in)}  ·  out {fmt_tokens(u.tok_out)}"
-        d.text((x1 - p, y0 + 38), right, font=F_SMALL, fill=MUTED, anchor="rm")
-        if u.error:
-            d.text((x1 - p, y0 + 64), u.error, font=F_SMALL, fill=AMBER, anchor="rm")
+        fy = y1 - 42
+        c.line([(x0 + P, fy - 28), (x1 - P, fy - 28)], GRID, 1)
+        tok = f"{fmt_tokens(u.tok_in)} in · {fmt_tokens(u.tok_out)} out"
+        fk = num(20, "Regular")
+        c.text((x1 - P, fy), tok, fk, MUTED, "rm")
+        hourly = [a + b for a, b in zip(u.hourly_in, u.hourly_out)]
+        top = max(max(hourly), 1)
+        hx0, hx1, hy0, hy1 = x0 + P, x1 - P - tw(tok, fk) - 16, fy - 12, fy + 12
+        gap = 2
+        w = (hx1 - hx0 - gap * 23) / 24
+        hour = datetime.now().hour
+        for h, v in enumerate(hourly):
+            bx = hx0 + h * (w + gap)
+            if h > hour:
+                c.rect((bx, hy1 - 2, bx + w, hy1), 1, fill=GRID)
+                continue
+            bh = max((hy1 - hy0) * v / top, 2)
+            c.rect((bx, hy1 - bh, bx + w, hy1), 1.5, fill=color if h == hour else mix(color, CARD, 0.45))
 
-        for i, (label, win) in enumerate((("5H", u.five), ("WEEK", u.week))):
-            ry = y0 + 92 + i * 58
-            self.usage_row(d, x0 + p + 4, x1 - p, ry, label, win, color)
-
-    def usage_row(self, d, x0, x1, y, label, win: UsageWindow, color) -> None:
-        pct = win.current()
-        d.text((x0, y + 14), label, font=F_LABEL, fill=MUTED, anchor="lm")
-        bx0, bx1 = x0 + 78, x1 - 220
-        d.rounded_rectangle((bx0, y, bx1, y + 28), radius=14, fill=TRACK)
-        if pct is not None:
-            w = (bx1 - bx0) * min(max(pct, 0), 100) / 100
-            if w > 0:
-                d.rounded_rectangle((bx0, y, bx0 + max(w, 28), y + 28), radius=14, fill=level_color(pct, color))
-            d.text((bx1 + 20, y + 14), f"{pct:.0f}%", font=F_NUM_M, fill=level_color(pct, TEXT), anchor="lm")
+    def window(self, c: Canvas, x0: float, x1: float, y: float, title: str, win: UsageWindow, color) -> None:
+        pct, elapsed, left = win.state()
+        c.text((x0, y + 14), title, ui(19, "Semibold Text"), MUTED, "lm", track=2.2)
+        warn = None
+        if pct is None:
+            c.text((x1, y + 44), "—", num(58), DIM, "rs")
+            fill = color
         else:
-            d.text((bx1 + 20, y + 14), "--", font=F_NUM_M, fill=DIM, anchor="lm")
-        d.text((x1, y + 14), fmt_remaining(win.reset), font=F_NUM_S, fill=MUTED, anchor="rm")
+            fill = color
+            if pct >= 90 or win.severity == "critical":
+                fill = CRIT
+            elif win.severity == "warning" or (elapsed and pct >= 20 and pct > elapsed * 100 + 10):
+                fill = WARN
+            if pct >= 100:
+                warn = "limit reached"
+            elif elapsed and elapsed >= 0.1 and pct > 0 and left:
+                to_limit = (100 - pct) / (pct / (elapsed * win.length))
+                if to_limit < left:
+                    warn = f"limit in ~{fmt_span(to_limit)}"
+            self.value(c, x1, y + 46, f"{pct:.0f}", "%", 58, fill if fill != color else TEXT, "r")
+        by0, by1 = y + 60, y + 78
+        self.bar(c, (x0, by0, x1, by1), pct, fill)
+        if elapsed is not None:
+            mx = x0 + (x1 - x0) * elapsed
+            c.rect((mx - 3, by0 - 7, mx + 3, by1 + 7), 3, fill=CARD)
+            c.rect((mx - 1.5, by0 - 5, mx + 1.5, by1 + 5), 1.5, fill=TEXT)
+        fr = ui(22, "Regular")
+        if left is not None:
+            c.text((x0, y + 101), I_RESET, icon(18), MUTED, "lm")
+            c.text((x0 + 26, y + 100), fmt_span(left), fr, TEXT, "lm")
+            reset = win.reset.astimezone()
+            when = reset.strftime("%H:%M") if left < 86400 else reset.strftime("%a %H:%M")
+            c.text((x1, y + 100), warn or when, fr, (CRIT if pct >= 100 else WARN) if warn else DIM, "rm")
+        elif pct is not None:
+            c.text((x0, y + 100), "idle · starts on next use", fr, DIM, "lm")
+
+    def scoped(self, c: Canvas, x0: float, x1: float, y: float, win: UsageWindow, color) -> None:
+        pct = win.state()[0]
+        fill = CRIT if win.severity == "critical" or (pct or 0) >= 90 else WARN if win.severity == "warning" else color
+        fl, fv = ui(19, "Semibold Text"), num(26)
+        val = f"{pct:.0f}%" if pct is not None else "—"
+        room = x1 - x0 - tw(val, fv, True) - 90
+        label = f"{win.label} week".upper()
+        if tw(label, fl, track=2.2) > room:
+            label = win.label.upper()
+        while " " in label and tw(label, fl, track=2.2) > room:
+            label = label.rsplit(" ", 1)[0]
+        c.text((x0, y), label, fl, MUTED, "lm", track=2.2)
+        c.text((x1, y + 9), val, fv, TEXT if fill == color else fill, "rs", tnum=True)
+        self.bar(c, (x0 + tw(label, fl, track=2.2) + 14, y - 4, x1 - tw(val, fv, True) - 14, y + 4), pct, fill)
+
+    def status(self, u) -> tuple[str, tuple]:
+        if u.error:
+            return u.error, CRIT if u.error in ("expired", "no login", "limited") else WARN
+        if not u.updated:
+            return "", DIM
+        age = time.time() - u.updated
+        if age > 600:
+            return f"{fmt_span(age).split()[0]} ago", DIM
+        return "live", OK
 
 
 # ---------------------------------------------------------------- main
@@ -557,8 +879,9 @@ def main() -> None:
         claude.fetch_limits()
         claude.scan_tokens()
         codex.scan()
-        time.sleep(1)
-        stats.update()
+        for _ in range(3):
+            time.sleep(0.5)
+            stats.update()
         renderer.render().save(args.preview)
         return
 

@@ -95,7 +95,7 @@ class TrofeoLcd:
             img = img.rotate(180)
         while True:
             bio = io.BytesIO()
-            img.convert("RGB").save(bio, "JPEG", quality=quality)
+            img.convert("RGB").save(bio, "JPEG", quality=quality, subsampling=0)
             data = bio.getvalue()
             if len(data) <= MAX_FRAME_BYTES or quality <= 20:
                 break
