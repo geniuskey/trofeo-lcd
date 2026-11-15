@@ -41,6 +41,15 @@ class TrofeoLcd:
             raise LcdError("Trofeo LCD (0416:5408) not found")
         self.dev = dev
         try:
+            self._initialize()
+        except Exception:
+            # __init__ failures never reach the dashboard's lcd.close().
+            usb.util.dispose_resources(dev)
+            raise
+
+    def _initialize(self) -> None:
+        dev = self.dev
+        try:
             dev.set_configuration()
         except usb.core.USBError:
             pass
@@ -103,5 +112,8 @@ class TrofeoLcd:
         self.send_jpeg(data)
 
     def close(self) -> None:
-        usb.util.release_interface(self.dev, self.intf)
-        usb.util.dispose_resources(self.dev)
+        try:
+            usb.util.release_interface(self.dev, self.intf)
+        finally:
+            # Releasing a disconnected interface can fail; still drop its handle.
+            usb.util.dispose_resources(self.dev)

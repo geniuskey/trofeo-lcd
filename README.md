@@ -72,6 +72,7 @@ uv run dashboard.py --layout all --preview a.png   # a-cards.png, a-classic.png,
 | `--cycle SECONDS` | Seconds per layout when several are selected |
 | `--preview FILE.png` | Render one frame per selected layout and exit |
 | `--no-rotate` | Do not rotate the picture 180 degrees |
+| `--interval SECONDS` | Seconds between LCD updates (default: 1; longer gaps may cause the panel to go blank between frames) |
 
 ## Reading the screen
 

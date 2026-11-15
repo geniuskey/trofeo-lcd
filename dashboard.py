@@ -458,7 +458,7 @@ def main() -> None:
     ap.add_argument("--cycle", type=float, help="seconds per layout when several are selected")
     ap.add_argument("--preview", help="render one frame per selected layout to a PNG file and exit")
     ap.add_argument("--no-rotate", action="store_true", help="do not rotate the picture 180 degrees")
-    ap.add_argument("--interval", type=float, default=1.0, help="seconds between frames")
+    ap.add_argument("--interval", type=float, default=1.0, help="seconds between frames (default: 1; longer gaps may blank the panel)")
     ap.add_argument("--api-interval", type=int, default=120, help="seconds between Claude usage API calls")
     ap.add_argument("--quality", type=int, default=88)
     args = ap.parse_args()
