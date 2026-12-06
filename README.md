@@ -2,7 +2,7 @@
 
 PC status + Claude / Codex usage dashboard for the **Thermalright Trofeo Vision 9.16"** LCD (USB `0416:5408`, 1920 x 462).
 
-**Website:** https://geniuskey.github.io/trofeo-lcd/
+**Website:** https://pages.euiyun.com/trofeo-lcd/
 
 ![cards layout](docs/assets/preview-cards.png)
 
