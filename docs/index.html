@@ -3,27 +3,31 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>trofeo-lcd — PC status & AI usage dashboard for the Thermalright Trofeo Vision 9.16 LCD</title>
-<meta name="description" content="Open-source Python dashboard that turns the Thermalright Trofeo Vision 9.16 inch USB LCD into a live PC monitor with Claude Code and OpenAI Codex usage limits.">
+<title>Thermalright Trofeo Vision 9.16 LCD Dashboard | trofeo-lcd</title>
+<meta name="description" content="Track PC hardware stats and usage limits for Claude Code and OpenAI Codex on a Thermalright Trofeo Vision 9.16-inch USB LCD.">
 <meta name="author" content="Euiyun Lab">
+<link rel="canonical" href="https://geniuskey.github.io/trofeo-lcd/">
+<link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="trofeo-lcd">
 <meta property="og:url" content="https://geniuskey.github.io/trofeo-lcd/">
-<meta property="og:title" content="trofeo-lcd — PC status &amp; AI usage dashboard for the Thermalright Trofeo Vision 9.16 LCD">
-<meta property="og:description" content="PC status + Claude / Codex usage dashboard for the Thermalright Trofeo Vision 9.16 LCD.">
+<meta property="og:title" content="Thermalright Trofeo Vision 9.16 LCD Dashboard | trofeo-lcd">
+<meta property="og:description" content="Track PC hardware stats and usage limits for Claude Code and OpenAI Codex on a Thermalright Trofeo Vision 9.16-inch USB LCD.">
 <meta property="og:image" content="https://geniuskey.github.io/trofeo-lcd/assets/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="trofeo-lcd dashboard preview with PC stats and Claude Code and Codex usage bars">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect x='1' y='9' width='30' height='14' rx='3' fill='%2310131a' stroke='%23e0775a' stroke-width='2'/><rect x='5' y='13' width='10' height='6' rx='1' fill='%237c83ff'/></svg>">
-<link rel="canonical" href="https://geniuskey.github.io/trofeo-lcd/">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
   "@type": "SoftwareSourceCode",
   "name": "trofeo-lcd",
-  "description": "PC status and Claude / Codex usage dashboard for the Thermalright Trofeo Vision 9.16 USB LCD.",
+  "url": "https://geniuskey.github.io/trofeo-lcd/",
+  "description": "Track PC hardware stats and usage limits for Claude Code and OpenAI Codex on a Thermalright Trofeo Vision 9.16-inch USB LCD.",
   "codeRepository": "https://github.com/geniuskey/trofeo-lcd",
   "programmingLanguage": "Python",
-  "runtimePlatform": "Windows 11"
+  "runtimePlatform": "Python 3.13+"
 }
 </script>
 <style>
@@ -71,8 +75,6 @@
     color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 4px 14px;
   }
   h1 { font-size: clamp(32px, 5vw, 54px); line-height: 1.1; margin: 20px 0 16px; letter-spacing: -.02em; }
-  h1 .c { color: var(--claude); }
-  h1 .x { color: var(--codex); }
   .lead { color: var(--muted); font-size: 18px; max-width: 720px; margin: 0 auto 32px; }
   .cta { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
   .btn {
@@ -127,7 +129,7 @@
   th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
   th { color: var(--muted); font-weight: 600; font-size: 13px; text-transform: uppercase; letter-spacing: .06em; }
 
-  .legend { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+  .legend { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); }
   .bar { position: relative; height: 10px; border-radius: 5px; background: #232937; margin: 14px 0 6px; }
   .bar i { position: absolute; inset: 0 auto 0 0; border-radius: 5px; }
   .bar b { position: absolute; top: -5px; width: 3px; height: 20px; background: #fff; border-radius: 2px; }
@@ -143,6 +145,7 @@
     nav .links { display: none; }
     header.hero { padding-top: 48px; }
     section { padding: 56px 0; }
+    td { overflow-wrap: anywhere; }
   }
 </style>
 </head>
@@ -165,19 +168,18 @@
 
 <header class="hero">
   <div class="wrap">
-    <span class="eyebrow">Thermalright Trofeo Vision 9.16&Prime; &middot; 1920 &times; 462 USB LCD</span>
-    <h1>Your PC vitals and your<br><span class="c">Claude</span> &amp; <span class="x">Codex</span> limits, at a glance.</h1>
+    <span class="eyebrow">1920 &times; 462 USB display</span>
+    <h1>Thermalright Trofeo Vision 9.16 LCD dashboard</h1>
     <p class="lead">
-      trofeo-lcd is a small Python app that drives the Trofeo Vision 9.16&Prime; panel directly over USB
-      and turns it into a live dashboard: CPU, GPU, memory, network and disk on one side,
-      and how fast you are burning through your AI coding assistant quota on the other.
+      trofeo-lcd turns your USB display into a live Windows 11 dashboard for CPU, GPU,
+      memory, network and disk stats, plus Claude Code and OpenAI Codex usage limits.
     </p>
     <div class="cta">
       <a class="btn primary" href="#install">Get started</a>
       <a class="btn" href="https://github.com/geniuskey/trofeo-lcd">View on GitHub</a>
     </div>
     <div class="screen">
-      <img src="assets/preview-cards.png" alt="The default 'cards' dashboard showing clock, CPU, GPU, memory, network, disk, Claude and Codex usage" width="1920" height="462">
+      <img src="assets/preview-cards.png" alt="The default 'cards' dashboard showing clock, CPU, GPU, memory, network, disk, Claude and Codex usage" width="1920" height="462" fetchpriority="high">
     </div>
     <p class="caption">Frame rendered by the app with demo data (default <code>cards</code> layout).</p>
   </div>
@@ -229,25 +231,25 @@
     <div class="layouts">
       <div class="layout">
         <figure>
-          <img src="assets/preview-cards.png" alt="cards layout" loading="lazy" width="1920" height="462">
+          <img src="assets/preview-cards.png" alt="" loading="lazy" width="1920" height="462">
           <figcaption><code class="name">cards</code><span>Default. Clock, CPU, GPU, memory (RAM, VRAM, drives), network &amp; disk, Claude and Codex as seven cards.</span></figcaption>
         </figure>
       </div>
       <div class="layout">
         <figure>
-          <img src="assets/preview-ai.png" alt="ai layout" loading="lazy" width="1920" height="462">
+          <img src="assets/preview-ai.png" alt="Side-by-side Claude Code and Codex panels with usage bars and token charts" loading="lazy" width="1920" height="462">
           <figcaption><code class="name">ai</code><span>Focused on Claude and Codex usage, with hourly token charts.</span></figcaption>
         </figure>
       </div>
       <div class="layout">
         <figure>
-          <img src="assets/preview-system.png" alt="system layout" loading="lazy" width="1920" height="462">
+          <img src="assets/preview-system.png" alt="PC monitoring panels with CPU, GPU, memory and network gauges and charts" loading="lazy" width="1920" height="462">
           <figcaption><code class="name">system</code><span>Hardware only, with 5-minute history graphs.</span></figcaption>
         </figure>
       </div>
       <div class="layout">
         <figure>
-          <img src="assets/preview-classic.png" alt="classic layout" loading="lazy" width="1920" height="462">
+          <img src="assets/preview-classic.png" alt="Clock and a compact grid of hardware stats beside Claude Code and Codex usage bars" loading="lazy" width="1920" height="462">
           <figcaption><code class="name">classic</code><span>The original design. Clock, a 3&times;2 grid of metric tiles, plus Claude and Codex cards.</span></figcaption>
         </figure>
       </div>
